@@ -47,17 +47,31 @@ Before changing a shared class, agree on the contract in [`docs/architecture.md`
 
 Install JDK 21 and Maven, then run:
 
+The project can be compiled with Maven after Maven is installed:
+
 ```bash
 mvn clean test
 ```
 
-The current baseline can verify its shared contracts with:
+The server and console client can be started with:
 
 ```bash
-mvn -q exec:java -Dexec.mainClass=com.networkchat.Main -Dexec.args="help"
+mvn -q exec:java -Dexec.mainClass=com.networkchat.Main -Dexec.args="server"
+mvn -q exec:java -Dexec.mainClass=com.networkchat.Main -Dexec.args="client 127.0.0.1 5000 Alice"
+mvn -q exec:java -Dexec.mainClass=com.networkchat.Main -Dexec.args="gui"
 ```
 
-The full server/client commands will be documented here when Members 1 and 2 complete their entry points. Do not claim end-to-end tests have passed until the group records real results in [`docs/testing-checklist.md`](docs/testing-checklist.md).
+Start another client with a different username. The shared smoke tests can also be run directly after compiling when Maven is unavailable:
+
+```bash
+java -cp target/audit-classes com.networkchat.server.ChatServerIntegrationTest
+java -cp target/audit-classes com.networkchat.server.ThreeClientChatTest
+java -cp target/audit-classes com.networkchat.network.MessageProtocolTest
+java -cp target/audit-classes com.networkchat.server.ChatServerTest
+java -cp target/audit-classes com.networkchat.client.ClientConnectionTest
+```
+
+The direct commands are verification helpers, not a replacement for recording the team's real LAN results in [`docs/testing-checklist.md`](docs/testing-checklist.md).
 
 ## LAN safety
 

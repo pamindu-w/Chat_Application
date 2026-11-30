@@ -26,7 +26,8 @@ public final class MessageBroadcaster {
             ClientSession sender,
             String protocolLine) {
 
-        byte[] bytes = (protocolLine + "\n")
+        String framedLine = protocolLine.endsWith("\n") ? protocolLine : protocolLine + "\n";
+        byte[] bytes = framedLine
                 .getBytes(StandardCharsets.UTF_8);
 
         for (ClientSession recipient : clients.sessions()) {

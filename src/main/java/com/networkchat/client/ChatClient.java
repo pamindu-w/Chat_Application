@@ -26,6 +26,7 @@ public final class ChatClient {
     private final PrintStream out;
     private final Object outputLock = new Object();
 
+    @SuppressWarnings("resource")
     public ChatClient(InputStream in, PrintStream out) {
         this.in = new BufferedReader(new InputStreamReader(
                 Objects.requireNonNull(in, "in must not be null"),
@@ -111,8 +112,8 @@ public final class ChatClient {
             return null;
         }
 
-        Integer port = args.length >= 2 ? parsePort(args[1]) : promptPort();
-        if (port == null) {
+        int port = args.length >= 2 ? parsePort(args[1]) : promptPort();
+        if (port < 0) {
             return null;
         }
 
@@ -134,13 +135,13 @@ public final class ChatClient {
         return trimmed.isEmpty() ? NetworkConfig.DEFAULT_HOST : trimmed;
     }
 
-    private Integer promptPort() throws IOException {
+    private int promptPort() throws IOException {
         while (true) {
             out.print("Server port [" + NetworkConfig.DEFAULT_PORT + "]: ");
             out.flush();
             String input = in.readLine();
             if (input == null) {
-                return null;
+                return -1;
             }
             String trimmed = input.trim();
             if (trimmed.isEmpty()) {

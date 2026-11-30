@@ -1,5 +1,6 @@
 package com.networkchat.server;
 
+import com.networkchat.network.MessageProtocol;
 import com.networkchat.network.NetworkConfig;
 
 import java.io.IOException;
@@ -9,273 +10,300 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.nio.channels.ClosedSelectorException;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/**
- * ChatServer - Member 1 responsibility: Server Setup, TCP/IP, Addressing and Ports.
- *
- * Demonstrates:
- * - Client-server architecture
- * - TCP/IP communication at application level
- * - Server IP addressing (loopback 127.0.0.1, LAN IP, and wildcard 0.0.0.0)
- * - Port binding using InetSocketAddress
- * - Java NIO ServerSocketChannel initialization and non-blocking mode configuration
- * - Graceful server lifecycle management (startup and shutdown)
- * - Robust error handling (e.g., BindException when port is already occupied)
- */
-public class ChatServer implements AutoCloseable {
-
+/** Non-blocking TCP chat server. The selector thread owns all channel and key operations. */
+public final class ChatServer implements AutoCloseable {
     private final String bindAddress;
     private final int port;
+    private final ClientManager clients = new ClientManager();
+    private final MessageBroadcaster broadcaster = new MessageBroadcaster();
+    private final Set<ClientSession> sessions = new HashSet<>();
     private ServerSocketChannel serverChannel;
-    private volatile boolean running = false;
+    private Selector selector;
+    private ExecutorService workerExecutor;
+    private volatile boolean running;
+    private volatile boolean eventLoopRunning;
 
-    /**
-     * Creates a ChatServer configured with default bind address (0.0.0.0) and default port.
-     */
-    public ChatServer() {
-        this(NetworkConfig.DEFAULT_BIND_ADDRESS, NetworkConfig.DEFAULT_PORT);
-    }
+    public ChatServer() { this(NetworkConfig.DEFAULT_BIND_ADDRESS, NetworkConfig.DEFAULT_PORT); }
+    public ChatServer(int port) { this(NetworkConfig.DEFAULT_BIND_ADDRESS, port); }
 
-    /**
-     * Creates a ChatServer with a specific port on default bind address (0.0.0.0).
-     *
-     * @param port the listening port (1 - 65535)
-     */
-    public ChatServer(int port) {
-        this(NetworkConfig.DEFAULT_BIND_ADDRESS, port);
-    }
-
-    /**
-     * Creates a ChatServer with specific bind address and port.
-     *
-     * @param bindAddress the IP address or hostname to bind to
-     * @param port        the listening port (1 - 65535)
-     */
     public ChatServer(String bindAddress, int port) {
         if (port < 1 || port > 65535) {
             throw new IllegalArgumentException("Port number must be between 1 and 65535, given: " + port);
         }
-        this.bindAddress = (bindAddress == null || bindAddress.isBlank())
-                ? NetworkConfig.DEFAULT_BIND_ADDRESS
-                : bindAddress.trim();
+        this.bindAddress = bindAddress == null || bindAddress.isBlank()
+                ? NetworkConfig.DEFAULT_BIND_ADDRESS : bindAddress.trim();
         this.port = port;
     }
 
-    /**
-     * Initializes and binds the ServerSocketChannel in non-blocking mode.
-     *
-     * @throws IOException   if an I/O error occurs during channel opening or binding
-     * @throws BindException if the configured port is already in use
-     */
+    /** Opens, configures and binds the server channel and selector. */
     public synchronized void start() throws IOException {
-        if (running) {
-            System.out.println("[ChatServer] Server is already running on port " + port);
-            return;
-        }
-
+        if (running) return;
         try {
-            // 1. Open a new ServerSocketChannel (Java NIO)
+            selector = Selector.open();
             serverChannel = ServerSocketChannel.open();
-
-            // 2. Configure non-blocking mode
-            // Allows the server to check for connections without blocking the execution thread
             serverChannel.configureBlocking(false);
-
-            // 3. Encapsulate IP address and port using InetSocketAddress
-            InetSocketAddress endpoint = new InetSocketAddress(bindAddress, port);
-
-            // 4. Bind the channel's socket to the local address and port
-            serverChannel.bind(endpoint);
-
+            serverChannel.bind(new InetSocketAddress(bindAddress, port));
+            serverChannel.register(selector, SelectionKey.OP_ACCEPT);
+            workerExecutor = Executors.newFixedThreadPool(2, runnable -> {
+                Thread thread = new Thread(runnable, "chat-server-worker");
+                thread.setDaemon(true);
+                return thread;
+            });
             running = true;
-
-            System.out.println("=================================================");
-            System.out.println(" [ChatServer] Server Started Successfully!");
-            System.out.println(" Protocol        : TCP (Transmission Control Protocol)");
-            System.out.println(" Bound Address   : " + bindAddress);
-            System.out.println(" Listening Port  : " + port);
-            System.out.println(" Channel Mode    : Non-blocking (Java NIO)");
-            System.out.println(" Local Endpoint  : " + serverChannel.getLocalAddress());
-            System.out.println("=================================================");
+            System.out.println("[ChatServer] Listening on " + serverChannel.getLocalAddress());
+            System.out.println("[ChatServer] TCP / non-blocking NIO / port " + port);
             printNetworkInterfaces();
-
         } catch (BindException e) {
-            cleanup();
-            System.err.println("[ChatServer ERROR] Port " + port + " is already in use by another application.");
+            cleanupResources();
+            System.err.println("[ChatServer ERROR] Port " + port + " is already in use.");
             throw e;
-        } catch (IOException e) {
-            cleanup();
-            System.err.println("[ChatServer ERROR] Failed to initialize server channel: " + e.getMessage());
+        } catch (IOException | RuntimeException e) {
+            cleanupResources();
             throw e;
         }
     }
 
-    /**
-     * Accepts a single incoming TCP client connection if available (non-blocking).
-     *
-     * @return SocketChannel if a client connected, or null if no connection is currently pending
-     * @throws IOException if an I/O error occurs
-     */
+    /** Runs the blocking selector loop. Call start() first. */
+    public void run() throws IOException {
+        if (!running || selector == null) throw new IllegalStateException("Server must be started before run()");
+        if (eventLoopRunning) throw new IllegalStateException("Server event loop is already running");
+        Selector activeSelector = selector;
+        eventLoopRunning = true;
+        try {
+            while (running) {
+                activeSelector.select();
+                Iterator<SelectionKey> iterator = activeSelector.selectedKeys().iterator();
+                while (iterator.hasNext()) {
+                    SelectionKey key = iterator.next();
+                    iterator.remove();
+                    if (!key.isValid()) continue;
+                    try {
+                        if (key.isAcceptable()) handleAccept();
+                        if (key.isValid() && key.isReadable()) handleRead(key);
+                        if (key.isValid() && key.isWritable()) handleWrite(key);
+                    } catch (IOException | RuntimeException e) {
+                        closeSession(key, true);
+                    }
+                }
+            }
+        } catch (ClosedSelectorException e) {
+            if (running) throw e;
+        } finally {
+            eventLoopRunning = false;
+            if (running) stop();
+        }
+    }
+
+    /** Accepts one pending client for the Member 1 bootstrap tests/demo. */
     public SocketChannel acceptConnection() throws IOException {
         if (!running || serverChannel == null || !serverChannel.isOpen()) {
             throw new IllegalStateException("Server is not currently running.");
         }
-        // In non-blocking mode, accept() returns null immediately if no connection is pending
-        SocketChannel clientChannel = serverChannel.accept();
-        if (clientChannel != null) {
-            clientChannel.configureBlocking(false);
-            System.out.println("[ChatServer] Accepted TCP connection from: " + clientChannel.getRemoteAddress());
+        SocketChannel client = serverChannel.accept();
+        if (client != null) {
+            client.configureBlocking(false);
+            System.out.println("[ChatServer] Accepted TCP connection from: " + client.getRemoteAddress());
         }
-        return clientChannel;
+        return client;
     }
 
-    /**
-     * Gracefully stops the server and closes the ServerSocketChannel, releasing the bound port.
-     */
     public synchronized void stop() {
-        if (!running) {
+        if (!running && serverChannel == null && selector == null) return;
+        running = false;
+        if (selector != null) selector.wakeup();
+        cleanupResources();
+        System.out.println("[ChatServer] Server stopped and resources released.");
+    }
+
+    private void handleAccept() throws IOException {
+        SocketChannel channel;
+        while ((channel = serverChannel.accept()) != null) {
+            channel.configureBlocking(false);
+            ClientSession session = new ClientSession(channel, NetworkConfig.BUFFER_SIZE);
+            SelectionKey key = channel.register(selector, SelectionKey.OP_READ, session);
+            session.key(key);
+            sessions.add(session);
+            System.out.println("[ChatServer] Accepted client: " + channel.getRemoteAddress());
+        }
+    }
+
+    private void handleRead(SelectionKey key) throws IOException {
+        ClientSession session = (ClientSession) key.attachment();
+        ByteBuffer input = session.inputBuffer();
+        int bytesRead = session.channel().read(input);
+        if (bytesRead == -1) {
+            closeSession(key, true);
             return;
         }
-        System.out.println("[ChatServer] Shutting down server and releasing port " + port + "...");
-        cleanup();
-        System.out.println("[ChatServer] Server stopped successfully.");
+        if (bytesRead == 0) return;
+        input.flip();
+        List<String> lines;
+        try {
+            lines = session.framer().accept(input);
+        } catch (IllegalArgumentException e) {
+            queue(session, MessageProtocol.error(e.getMessage()));
+            closeSession(key, false);
+            return;
+        } finally {
+            input.compact();
+        }
+        for (String line : lines) handleClientMessage(session, line);
     }
 
-    private void cleanup() {
-        running = false;
-        if (serverChannel != null) {
-            try {
-                if (serverChannel.isOpen()) {
-                    serverChannel.close();
-                }
-            } catch (IOException e) {
-                System.err.println("[ChatServer WARN] Error while closing server channel: " + e.getMessage());
-            } finally {
-                serverChannel = null;
+    private void handleClientMessage(ClientSession session, String line) {
+        try {
+            MessageProtocol.ClientMessage message = MessageProtocol.parseClientLine(line);
+            switch (message.type()) {
+                case LOGIN -> handleLogin(session, message.value());
+                case CHAT -> handleChat(session, message.value());
+                case LOGOUT -> closeSession(session.key(), true);
             }
+        } catch (IllegalArgumentException e) {
+            queue(session, MessageProtocol.error(e.getMessage()));
         }
     }
 
-    @Override
-    public void close() {
-        stop();
+    private void handleLogin(ClientSession session, String username) {
+        if (session.authenticated()) {
+            queue(session, MessageProtocol.error("Already logged in"));
+            return;
+        }
+        if (!clients.add(username, session)) {
+            queue(session, MessageProtocol.error("Username already in use"));
+            return;
+        }
+        session.username(username);
+        broadcaster.queueForOthers(clients, null, MessageProtocol.join(username));
+        System.out.println("[ChatServer] User joined: " + username);
     }
 
-    // --- Getters for Member 3 (NIO Selector integration) and testing ---
-
-    public ServerSocketChannel serverChannel() {
-        return serverChannel;
+    private void handleChat(ClientSession session, String message) {
+        if (!session.authenticated()) {
+            queue(session, MessageProtocol.error("Login is required before chatting"));
+            return;
+        }
+        broadcaster.queueForOthers(clients, session, MessageProtocol.broadcastChat(session.username(), message));
+        workerExecutor.submit(() -> System.out.println("[ChatServer worker] message from " + session.username()));
     }
 
-    public String bindAddress() {
-        return bindAddress;
+    private void handleWrite(SelectionKey key) throws IOException {
+        ClientSession session = (ClientSession) key.attachment();
+        while (!session.outgoing().isEmpty()) {
+            ByteBuffer buffer = session.outgoing().peek();
+            session.channel().write(buffer);
+            if (buffer.hasRemaining()) return;
+            session.outgoing().poll();
+        }
+        key.interestOps(key.interestOps() & ~SelectionKey.OP_WRITE);
     }
 
-    public int port() {
-        return port;
+    private void broadcast(String line, ClientSession excluded) {
+        for (ClientSession session : sessions) {
+            if (session != excluded && session.authenticated()) queue(session, line);
+        }
     }
 
+    private void queue(ClientSession session, String line) {
+        if (session == null || !session.channel().isOpen()) return;
+        session.outgoing().add(ByteBuffer.wrap(line.getBytes(NetworkConfig.CHARSET)));
+        SelectionKey key = session.key();
+        if (key != null && key.isValid()) key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);
+    }
+
+    private void closeSession(SelectionKey key, boolean announceLeave) {
+        if (key == null) return;
+        ClientSession session = (ClientSession) key.attachment();
+        if (session == null) { key.cancel(); return; }
+        String username = session.username();
+        key.cancel();
+        sessions.remove(session);
+        if (username != null) clients.remove(username);
+        try { session.channel().close(); } catch (IOException ignored) { }
+        if (announceLeave && username != null) {
+            broadcast(MessageProtocol.leave(username), null);
+            System.out.println("[ChatServer] User left: " + username);
+        }
+    }
+
+    private void cleanupResources() {
+        for (ClientSession session : Set.copyOf(sessions)) {
+            try { session.channel().close(); } catch (IOException ignored) { }
+        }
+        sessions.clear();
+        for (ClientSession session : Set.copyOf(clients.sessions())) {
+            if (session.username() != null) clients.remove(session.username());
+        }
+        if (workerExecutor != null) {
+            workerExecutor.shutdownNow();
+            workerExecutor = null;
+        }
+        if (selector != null) {
+            try { selector.close(); } catch (IOException ignored) { }
+            selector = null;
+        }
+        if (serverChannel != null) {
+            try { serverChannel.close(); } catch (IOException ignored) { }
+            serverChannel = null;
+        }
+    }
+
+    @Override public void close() { stop(); }
+    public ServerSocketChannel serverChannel() { return serverChannel; }
+    public String bindAddress() { return bindAddress; }
+    public int port() { return port; }
     public int localPort() {
         if (serverChannel != null && serverChannel.isOpen()) {
-            try {
-                InetSocketAddress local = (InetSocketAddress) serverChannel.getLocalAddress();
-                if (local != null) {
-                    return local.getPort();
-                }
-            } catch (IOException ignored) {
-            }
+            try { return ((InetSocketAddress) serverChannel.getLocalAddress()).getPort(); }
+            catch (IOException ignored) { }
         }
         return port;
     }
+    public boolean isRunning() { return running; }
+    public boolean isOpen() { return serverChannel != null && serverChannel.isOpen(); }
 
-    public boolean isRunning() {
-        return running;
-    }
-
-    public boolean isOpen() {
-        return serverChannel != null && serverChannel.isOpen();
-    }
-
-    /**
-     * Helper to display all available local and LAN IPv4 addresses.
-     * Useful for demonstrating multi-machine LAN connections during assignment evaluation.
-     */
     public static void printNetworkInterfaces() {
-        System.out.println("\nAvailable Network Interfaces on this machine:");
-        System.out.println(" - Localhost (same computer test) : 127.0.0.1");
+        System.out.println("[ChatServer] Localhost: 127.0.0.1");
         try {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            if (interfaces != null) {
-                for (NetworkInterface netIf : Collections.list(interfaces)) {
-                    if (netIf.isUp() && !netIf.isLoopback()) {
-                        Enumeration<InetAddress> addresses = netIf.getInetAddresses();
-                        for (InetAddress addr : Collections.list(addresses)) {
-                            if (addr instanceof Inet4Address) {
-                                System.out.println(" - LAN IP (" + netIf.getDisplayName() + "): " + addr.getHostAddress());
-                            }
-                        }
+            if (interfaces != null) for (NetworkInterface networkInterface : Collections.list(interfaces)) {
+                if (networkInterface.isUp() && !networkInterface.isLoopback()) {
+                    for (InetAddress address : Collections.list(networkInterface.getInetAddresses())) {
+                        if (address instanceof Inet4Address) System.out.println("[ChatServer] LAN address: " + address.getHostAddress());
                     }
                 }
             }
         } catch (SocketException e) {
-            System.err.println(" [!] Unable to enumerate network interfaces: " + e.getMessage());
+            System.err.println("[ChatServer] Unable to enumerate LAN addresses: " + e.getMessage());
         }
-        System.out.println("-------------------------------------------------\n");
     }
 
-    /**
-     * Standalone main method allowing Member 1 to run and demonstrate the server setup,
-     * port binding, LAN IP discovery, and TCP connection acceptance independently.
-     */
     public static void main(String[] args) {
-        int listeningPort = NetworkConfig.DEFAULT_PORT;
-        String host = NetworkConfig.DEFAULT_BIND_ADDRESS;
-
-        if (args.length >= 1) {
-            try {
-                listeningPort = Integer.parseInt(args[0]);
-            } catch (NumberFormatException e) {
-                System.err.println("[ChatServer] Invalid port number. Using default: " + NetworkConfig.DEFAULT_PORT);
-            }
-        }
-        if (args.length >= 2) {
-            host = args[1];
-        }
-
-        ChatServer server = new ChatServer(host, listeningPort);
-
-        // Register shutdown hook for Ctrl+C
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            System.out.println("\n[Shutdown Hook] Process termination requested.");
-            server.stop();
-        }, "chatserver-shutdown-hook"));
-
-        try {
+        int listeningPort = args.length > 0 ? Integer.parseInt(args[0]) : NetworkConfig.DEFAULT_PORT;
+        String host = args.length > 1 ? args[1] : NetworkConfig.DEFAULT_BIND_ADDRESS;
+        try (ChatServer server = new ChatServer(host, listeningPort)) {
+            Runtime.getRuntime().addShutdownHook(new Thread(server::stop, "chatserver-shutdown-hook"));
             server.start();
-            System.out.println("[ChatServer] Listening for incoming client connections (Press Ctrl+C to exit)...");
-
-            // Simple non-blocking polling demonstration for Member 1 viva/testing
-            while (server.isRunning()) {
-                SocketChannel client = server.acceptConnection();
-                if (client != null) {
-                    System.out.println("[ChatServer Demo] TCP handshake complete with: " + client.getRemoteAddress());
-                }
-                try {
-                    Thread.sleep(100);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
+            server.run();
         } catch (BindException e) {
-            System.err.println("[ChatServer] Server could not start because the port is already bound.");
+            System.err.println("[ChatServer] Port " + listeningPort + " is already in use.");
             System.exit(1);
         } catch (IOException e) {
-            System.err.println("[ChatServer] I/O Exception: " + e.getMessage());
+            System.err.println("[ChatServer] I/O error: " + e.getMessage());
             System.exit(1);
         }
     }

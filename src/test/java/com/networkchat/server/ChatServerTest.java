@@ -121,36 +121,34 @@ public class ChatServerTest {
             server1.start();
 
             // Attempting to bind a second server to the same port must fail with BindException
-            ChatServer server2 = new ChatServer("127.0.0.1", testPort);
-            try {
+            try (ChatServer server2 = new ChatServer("127.0.0.1", testPort)) {
                 server2.start();
                 throw new AssertionError("Expected BindException when binding duplicate port");
             } catch (BindException expected) {
                 // Success: Port collision handled properly
-            } finally {
-                server2.stop();
             }
         }
     }
 
     private static void testCleanShutdownAndPortRelease() throws IOException {
         int testPort = 5054;
-        ChatServer server = new ChatServer("127.0.0.1", testPort);
-        server.start();
-        if (!server.isRunning()) {
-            throw new AssertionError("Server must be running");
-        }
+        try (ChatServer server = new ChatServer("127.0.0.1", testPort)) {
+            server.start();
+            if (!server.isRunning()) {
+                throw new AssertionError("Server must be running");
+            }
 
-        server.stop();
-        if (server.isRunning() || server.isOpen()) {
-            throw new AssertionError("Server should be stopped and channel closed");
-        }
+            server.stop();
+            if (server.isRunning() || server.isOpen()) {
+                throw new AssertionError("Server should be stopped and channel closed");
+            }
 
-        // Test that port was immediately released by starting another server on the same port
-        try (ChatServer reboundServer = new ChatServer("127.0.0.1", testPort)) {
-            reboundServer.start();
-            if (!reboundServer.isRunning()) {
-                throw new AssertionError("Port should be free and re-bindable after stop()");
+            // Test that port was immediately released by starting another server on the same port
+            try (ChatServer reboundServer = new ChatServer("127.0.0.1", testPort)) {
+                reboundServer.start();
+                if (!reboundServer.isRunning()) {
+                    throw new AssertionError("Port should be free and re-bindable after stop()");
+                }
             }
         }
     }

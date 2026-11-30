@@ -6,6 +6,11 @@ import java.time.Instant;
 
 /** Protocol encoding/parsing boundary. Fields containing delimiters are rejected in v1. */
 public final class MessageProtocol {
+    public enum ClientMessageType { LOGIN, CHAT, LOGOUT }
+
+    public record ClientMessage(ClientMessageType type, String value) {
+    }
+
     private MessageProtocol() {
     }
 
@@ -19,6 +24,50 @@ public final class MessageProtocol {
 
     public static String logout() {
         return "LOGOUT\n";
+    }
+
+    public static String join(String username) {
+        return "JOIN|" + validField(username, "username", NetworkConfig.MAX_USERNAME_LENGTH) + "\n";
+    }
+
+    public static String broadcastChat(String username, String message) {
+        return "CHAT|"
+                + validField(username, "username", NetworkConfig.MAX_USERNAME_LENGTH)
+                + "|"
+                + validField(message, "message", NetworkConfig.MAX_MESSAGE_LENGTH)
+                + "\n";
+    }
+
+    public static String leave(String username) {
+        return "LEAVE|" + validField(username, "username", NetworkConfig.MAX_USERNAME_LENGTH) + "\n";
+    }
+
+    public static String error(String reason) {
+        return "ERROR|" + validField(reason, "error reason", NetworkConfig.MAX_MESSAGE_LENGTH) + "\n";
+    }
+
+    public static ClientMessage parseClientLine(String line) {
+        if (line == null || line.isBlank()) {
+            throw new IllegalArgumentException("Message cannot be empty");
+        }
+        String[] fields = line.split("\\|", -1);
+        return switch (fields[0]) {
+            case "LOGIN" -> {
+                requireFields(fields, 2);
+                yield new ClientMessage(ClientMessageType.LOGIN,
+                        validField(fields[1], "username", NetworkConfig.MAX_USERNAME_LENGTH));
+            }
+            case "CHAT" -> {
+                requireFields(fields, 2);
+                yield new ClientMessage(ClientMessageType.CHAT,
+                        validField(fields[1], "message", NetworkConfig.MAX_MESSAGE_LENGTH));
+            }
+            case "LOGOUT" -> {
+                requireFields(fields, 1);
+                yield new ClientMessage(ClientMessageType.LOGOUT, "");
+            }
+            default -> throw new IllegalArgumentException("Unknown client message type: " + fields[0]);
+        };
     }
 
     public static ChatMessage parseServerLine(String line) {
