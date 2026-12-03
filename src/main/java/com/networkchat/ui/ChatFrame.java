@@ -123,9 +123,13 @@ public final class ChatFrame extends JFrame {
                 case CHAT -> message.username() + ":  " + message.body();
                 case ERROR -> "[ERROR]  " + message.body();
             };
-            history.append(text + System.lineSeparator());
-            history.setCaretPosition(history.getDocument().getLength());
+            appendHistory(text);
         });
+    }
+
+    private void appendHistory(String line) {
+        history.append(line + System.lineSeparator());
+        history.setCaretPosition(history.getDocument().getLength());
     }
 
     public void onDisconnected(String reason) {
@@ -144,6 +148,7 @@ public final class ChatFrame extends JFrame {
         if (text.isBlank()) return;
         try {
             connection.sendChatMessage(text);
+            appendHistory(connection.getUsername() + ":  " + text);
             messageField.setText("");
         } catch (RuntimeException exception) {
             onDisconnected(exception.getMessage());
