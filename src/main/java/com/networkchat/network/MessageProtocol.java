@@ -15,7 +15,7 @@ public final class MessageProtocol {
     }
 
     public static String login(String username) {
-        return "LOGIN|" + validField(username, "username", NetworkConfig.MAX_USERNAME_LENGTH) + "\n";
+        return "LOGIN|" + validUsername(username) + "\n";
     }
 
     public static String chat(String message) {
@@ -27,7 +27,7 @@ public final class MessageProtocol {
     }
 
     public static String join(String username) {
-        return "JOIN|" + validField(username, "username", NetworkConfig.MAX_USERNAME_LENGTH) + "\n";
+        return "JOIN|" + validUsername(username) + "\n";
     }
 
     public static String broadcastChat(String username, String message) {
@@ -39,7 +39,7 @@ public final class MessageProtocol {
     }
 
     public static String leave(String username) {
-        return "LEAVE|" + validField(username, "username", NetworkConfig.MAX_USERNAME_LENGTH) + "\n";
+        return "LEAVE|" + validUsername(username) + "\n";
     }
 
     public static String error(String reason) {
@@ -53,10 +53,12 @@ public final class MessageProtocol {
         String[] fields = line.split("\\|", -1);
         return switch (fields[0]) {
             case "LOGIN" -> {
-                requireFields(fields, 2);
-                yield new ClientMessage(ClientMessageType.LOGIN,
-                        validField(fields[1], "username", NetworkConfig.MAX_USERNAME_LENGTH));
-            }
+    requireFields(fields, 2);
+    yield new ClientMessage(
+            ClientMessageType.LOGIN,
+            validUsername(fields[1])
+    );
+}
             case "CHAT" -> {
                 requireFields(fields, 2);
                 yield new ClientMessage(ClientMessageType.CHAT,
@@ -93,12 +95,33 @@ public final class MessageProtocol {
     }
 
     private static String validField(String value, String name, int maxLength) {
-        if (value == null || value.isBlank() || value.length() > maxLength
-                || value.indexOf('|') >= 0 || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
-            throw new IllegalArgumentException("Invalid " + name);
-        }
-        return value;
+    if (value == null || value.isBlank() || value.length() > maxLength
+            || value.indexOf('|') >= 0
+            || value.indexOf('\n') >= 0
+            || value.indexOf('\r') >= 0) {
+        throw new IllegalArgumentException("Invalid " + name);
     }
+
+    return value;
+}
+
+private static String validUsername(String username) {
+    if (username == null || username.isBlank()) {
+        throw new IllegalArgumentException("Username cannot be empty.");
+    }
+
+    if (username.length() > NetworkConfig.MAX_USERNAME_LENGTH) {
+        throw new IllegalArgumentException(
+                "Username cannot exceed 24 characters.");
+    }
+
+    if (!username.matches("[A-Za-z0-9_]+")) {
+        throw new IllegalArgumentException(
+                "Username can contain only letters, numbers, and underscores.");
+    }
+
+    return username;
+}
 
     private static void requireFields(String[] fields, int expected) {
         if (fields.length != expected) {

@@ -43,13 +43,8 @@ public final class LoginFrame extends JFrame {
         brandConstraints.gridx = 0;
         brandConstraints.gridy = 0;
         brandConstraints.anchor = GridBagConstraints.WEST;
-        JLabel mark = new JLabel("●  N");
-        mark.setFont(UiTheme.font(Font.BOLD, 24));
-        mark.setForeground(UiTheme.ACCENT);
-        branding.add(mark, brandConstraints);
-
-        brandConstraints.gridy++;
-        brandConstraints.insets = new Insets(18, 0, 0, 0);
+        brandConstraints.gridy = 0;
+        brandConstraints.insets = new Insets(0, 0, 0, 0);
         JLabel title = new JLabel("Welcome to Network Chat");
         title.setFont(UiTheme.font(Font.BOLD, 27));
         title.setForeground(UiTheme.TEXT);
@@ -114,57 +109,105 @@ public final class LoginFrame extends JFrame {
         form.add(field, constraints);
         constraints.gridy++;
     }
+private void connect() {
+    String host = hostField.getText().trim();
+    String username = usernameField.getText().trim();
+    String portText = portField.getText().trim();
 
-    private void connect() {
-        String host = hostField.getText().trim();
-        String username = usernameField.getText().trim();
-        int port;
-        try {
-            port = Integer.parseInt(portField.getText().trim());
-        } catch (NumberFormatException exception) {
-            showFeedback("Enter a valid port number.", true);
-            return;
-        }
-
-        if (host.isEmpty() || username.isEmpty() || port < 1 || port > 65535) {
-            showFeedback("Enter a host, username, and port from 1 to 65535.", true);
-            return;
-        }
-
-        connectButton.setEnabled(false);
-        connectButton.setText("Connecting…");
-        showFeedback("Opening a connection…", false);
-
-        ChatFrame chatFrame = new ChatFrame();
-        new SwingWorker<ClientConnection, Void>() {
-            @Override
-            protected ClientConnection doInBackground() throws IOException {
-                ClientConnection connection = new ClientConnection(chatFrame::onMessage,
-                        chatFrame::onDisconnected);
-                try {
-                    connection.connect(host, port, username);
-                    return connection;
-                } catch (IOException | RuntimeException exception) {
-                    connection.close();
-                    throw exception;
-                }
-            }
-
-            @Override
-            protected void done() {
-                try {
-                    chatFrame.attachConnection(get());
-                    chatFrame.setVisible(true);
-                    dispose();
-                } catch (Exception exception) {
-                    connectButton.setEnabled(true);
-                    connectButton.setText("Connect");
-                    Throwable cause = exception.getCause() == null ? exception : exception.getCause();
-                    showFeedback("Unable to connect: " + cause.getMessage(), true);
-                }
-            }
-        }.execute();
+    // Validate host
+    if (host.isEmpty()) {
+        showFeedback("Please enter the server host.", true);
+        hostField.requestFocusInWindow();
+        return;
     }
+
+    // Validate username
+    if (username.isEmpty()) {
+        showFeedback("Username cannot be empty.", true);
+        usernameField.requestFocusInWindow();
+        return;
+    }
+
+    if (username.length() > NetworkConfig.MAX_USERNAME_LENGTH) {
+        showFeedback(
+                "Username cannot exceed "
+                        + NetworkConfig.MAX_USERNAME_LENGTH + " characters.",
+                true
+        );
+        usernameField.requestFocusInWindow();
+        return;
+    }
+
+    if (username.contains("|") || username.contains("\n")
+            || username.contains("\r")) {
+        showFeedback("Username contains invalid characters.", true);
+        usernameField.requestFocusInWindow();
+        return;
+    }
+
+    // Validate port
+    int port;
+    try {
+        port = Integer.parseInt(portText);
+    } catch (NumberFormatException exception) {
+        showFeedback("Please enter a valid port number.", true);
+        portField.requestFocusInWindow();
+        return;
+    }
+
+    if (port < 1 || port > 65535) {
+        showFeedback("Port must be between 1 and 65535.", true);
+        portField.requestFocusInWindow();
+        return;
+    }
+
+    // All local validation passed. Connect to the server.
+    connectButton.setEnabled(false);
+    connectButton.setText("Connecting…");
+    showFeedback("Opening a connection…", false);
+
+    ChatFrame chatFrame = new ChatFrame();
+
+    new SwingWorker<ClientConnection, Void>() {
+        @Override
+        protected ClientConnection doInBackground() throws IOException {
+            ClientConnection connection = new ClientConnection(
+                    chatFrame::onMessage,
+                    chatFrame::onDisconnected
+            );
+
+            try {
+                connection.connect(host, port, username);
+                return connection;
+            } catch (IOException | RuntimeException exception) {
+                connection.close();
+                throw exception;
+            }
+        }
+
+        @Override
+        protected void done() {
+            try {
+                chatFrame.attachConnection(get());
+                chatFrame.setVisible(true);
+                dispose();
+            } catch (Exception exception) {
+                connectButton.setEnabled(true);
+                connectButton.setText("Connect");
+
+                Throwable cause = exception.getCause() == null
+                        ? exception
+                        : exception.getCause();
+
+                showFeedback(
+                        "Unable to connect: " + cause.getMessage(),
+                        true
+                );
+            }
+        }
+    }.execute();
+}
+
 
     private void showFeedback(String message, boolean error) {
         feedbackLabel.setText(message);

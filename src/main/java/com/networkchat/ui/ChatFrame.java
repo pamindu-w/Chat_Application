@@ -142,18 +142,39 @@ public final class ChatFrame extends JFrame {
         });
     }
 
-    private void sendMessage() {
-        if (connection == null) return;
-        String text = messageField.getText();
-        if (text.isBlank()) return;
-        try {
-            connection.sendChatMessage(text);
-            appendHistory(connection.getUsername() + ":  " + text);
-            messageField.setText("");
-        } catch (RuntimeException exception) {
+private void sendMessage() {
+    if (connection == null || !connection.isConnected()) {
+        return;
+    }
+
+    String text = messageField.getText();
+
+    if (text.isBlank()) {
+        return;
+    }
+
+    try {
+        connection.sendChatMessage(text);
+
+        // Display the sender's own message in the chat history.
+        appendHistory(connection.getUsername() + ":  " + text);
+
+        messageField.setText("");
+
+    } catch (IllegalArgumentException exception) {
+        // Invalid user input is not a network disconnection.
+        appendHistory("[ERROR] " + exception.getMessage());
+
+    } catch (RuntimeException exception) {
+        if (!connection.isConnected()) {
             onDisconnected(exception.getMessage());
+        } else {
+            appendHistory("[ERROR] " + exception.getMessage());
         }
     }
+}
+
+
 
     private void disconnect() {
         if (connection != null) connection.disconnect();

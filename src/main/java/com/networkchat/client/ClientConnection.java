@@ -261,12 +261,12 @@ public final class ClientConnection implements AutoCloseable {
                     if (key.isConnectable()) {
                         handleConnect(key, loginLine, connectFuture);
                     }
-                    if (key.isValid() && key.isReadable()) {
-                        handleRead();
-                    }
-                    if (key.isValid() && key.isWritable()) {
-                        handleWrite(key);
-                    }
+                   if (key.isValid() && key.isReadable()) {
+    handleRead(connectFuture);
+}
+if (key.isValid() && key.isWritable()) {
+    handleWrite(key);
+}
                 }
             }
         } catch (IOException | RuntimeException e) {
@@ -296,12 +296,16 @@ public final class ClientConnection implements AutoCloseable {
     }
 
     private void completeConnection(String loginLine, CompletableFuture<Void> connectFuture) {
-        enqueueRaw(loginLine);
-        connected.set(true);
-        connectFuture.complete(null);
-    }
+    enqueueRaw(loginLine);
+    connected.set(true);
 
-    private void handleRead() throws IOException {
+    Selector activeSelector = this.selector;
+    if (activeSelector != null) {
+        activeSelector.wakeup();
+    }
+}
+
+    private void handleRead(CompletableFuture<Void> connectFuture) throws IOException {
         inputBuffer.clear();
         int bytesRead = channel.read(inputBuffer);
         if (bytesRead == -1) {
@@ -315,16 +319,39 @@ public final class ClientConnection implements AutoCloseable {
         List<String> lines = framer.accept(inputBuffer);
         for (String line : lines) {
             try {
-                ChatMessage message = MessageProtocol.parseServerLine(line);
-                messageListener.onMessage(message);
-            } catch (IllegalArgumentException parseError) {
-                messageListener.onMessage(new ChatMessage(
-                        ChatMessage.Type.ERROR,
-                        "",
-                        "Malformed server message: " + parseError.getMessage(),
-                        Instant.now()
-                ));
-            }
+    ChatMessage message = MessageProtocol.parseServerLine(line);
+
+    // Login is still waiting for the server's response.
+    if (!connectFuture.isDone()) {
+
+        // Server accepted the username.
+        if (message.type() == ChatMessage.Type.JOIN
+                && username.equals(message.username())) {
+            connectFuture.complete(null);
+            continue;
+        }
+
+        // Server rejected the login.
+        if (message.type() == ChatMessage.Type.ERROR) {
+            IOException loginError = new IOException(message.body());
+            connectFuture.completeExceptionally(loginError);
+            throw loginError;
+        }
+
+        throw new IOException("Unexpected response from server during login");
+    }
+
+    // Normal messages after successful login.
+    messageListener.onMessage(message);
+
+} catch (IllegalArgumentException parseError) {
+    messageListener.onMessage(new ChatMessage(
+        ChatMessage.Type.ERROR,
+        "",
+        "Malformed server message: " + parseError.getMessage(),
+        Instant.now()
+    ));
+}
         }
     }
 

@@ -349,12 +349,18 @@ public final class NIOManager implements Runnable, AutoCloseable {
                 username + " successfully logged in."
         );
 
-        // Notify other authenticated clients.
-        broadcaster.queueForOthers(
-                clientManager,
-                session,
-                "JOIN|" + username + "\n"
-        );
+       // Confirm successful login to the newly authenticated client.
+queueDirectMessage(
+        session,
+        "JOIN|" + username + "\n"
+);
+
+// Notify other authenticated clients.
+broadcaster.queueForOthers(
+        clientManager,
+        session,
+        "JOIN|" + username + "\n"
+);
     }
 
     /**
